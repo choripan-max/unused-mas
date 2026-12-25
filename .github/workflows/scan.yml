@@ -1,0 +1,40 @@
+name: Scan registers
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:  # UTC, every day
+    - cron: "23 4 * * *"
+permissions:
+  contents: write
+  actions: write
+concurrency: scan
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan
+        run: |
+          pip install --quiet openpyxl==3.1.5
+          cp seed.json.gz previous.gz
+          if git fetch --depth 1 origin results; then git show FETCH_HEAD:latest.json.gz > previous.gz; fi
+          python3 unpack.py previous.gz previous
+          # A register that cannot be reached keeps its older results.
+          python3 scan.py previous | tee log.txt
+          if grep -q FAILED log.txt; then echo "::warning::Some registers could not be refreshed, see the log"; fi
+          python3 pack.py out/latest.json.gz
+      - name: Save the results
+        run: |
+          cd out
+          git init -q -b results
+          git add latest.json.gz
+          git -c user.name=scan -c user.email=scan@users.noreply.github.com commit -qm "Results of $(date -u +%F\ %H:%M) UTC"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" results
+      - name: Keep the schedule switched on
+        if: always()
+        run: gh workflow enable scan.yml || true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
