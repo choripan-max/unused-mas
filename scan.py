@@ -1,5 +1,5 @@
 """Unused marketing authorisations (MAs) in EU medicine registers.
-python3 scan.py [prev]   writes site/data/<CODE>.json, companies.json and index.json. prev = folder with last country files.
+python3 scan.py [prev]   writes site/data/<CODE>.json, tenders.json and index.json. prev = folder with last country files.
 A country that fails or shrinks sharply keeps its previous file and prints FAILED. Needs openpyxl and translate.py, names.txt, words.txt."""
 import collections, hashlib, concurrent.futures as cf, csv, datetime, gzip, html, http.cookiejar, io, json, math, re, sys, time
 import urllib.parse, urllib.request, warnings, zipfile
@@ -241,12 +241,17 @@ def company(name):
 def demand():
     """Lots without offers per substance, from the newest results of the drug lots page."""
     d = json.loads(gzip.decompress(get("https://raw.githubusercontent.com/choripan-max/drug-lots/results/latest.json.gz")))
-    n, scanned = collections.Counter(), ""
+    n, scanned = collections.Counter(), ""; notices = collections.defaultdict(list)
+    lands = {k["code"]: k["name"] for k in d["index.json"]}
     for k, v in d.items():
         if k == "index.json": continue
         scanned = max(scanned, v["scanned"]); n.update(l["substance"] for l in v["lots"] if l.get("substance"))
+        for l in v["lots"]:
+            if l.get("substance"): notices[l["substance"]].append([lands.get(k[:-5], k[:-5]), l["published"], l["url"], l["drug"][:160]])
     if not n: raise ValueError("no lots found")
-    return n, scanned
+    # per substance: lots per country, and the five newest notices
+    tenders = {s: dict(lands=collections.Counter(x[0] for x in v).most_common(), newest=list({x[2]: x for x in sorted(v, key=lambda x: x[1])}.values())[::-1][:5]) for s, v in notices.items()}
+    return n, scanned, tenders
 
 
 def base(name):
@@ -270,9 +275,11 @@ def main():
                 if len(u) < 50 or (c in old and len(u) < old[c]["mas"] * .6): raise ValueError(f"only {len(u)} entries")
                 got[c] = (u, t)
             except Exception as e: print("FAILED", c, repr(e)[:200])
-        try: lots, lots_date = want.result()
+        try: lots, lots_date, tenders = want.result()
         except Exception as e:
             print("FAILED tender demand", repr(e)[:200]); lots, lots_date = collections.Counter(), ""
+            try: tenders = json.loads((PREV / "tenders.json").read_text("utf8"))
+            except Exception: tenders = {}
             for d in old.values():
                 lots_date = d.get("lots_date", "")
                 for x in d["items"]: lots[x["substance"]] = max(lots[x["substance"]], x.get("lots", 0))
@@ -318,6 +325,8 @@ def main():
         fresh = sum(x["first_seen"] == TODAY for x in d["items"])
         index.append(dict(code=c, name=NAMES[c], items=len(d["items"]), mas=d["mas"], scanned=d["scanned"]))
         print(c, d["mas"], "MAs in", len(d["items"]), "products, of", d["total"], "| new", fresh, "| no substance", sum(not x["substance"] for x in d["items"]), "| other form", sum(x["form"] == "Other" for x in d["items"]))
+    used = {x["substance"] for f in OUT.glob("???.json") for x in json.loads(f.read_text("utf8"))["items"] if x["lots"]}
+    (OUT / "tenders.json").write_text("{\n" + ",\n".join(json.dumps(s, ensure_ascii=False) + ":" + json.dumps(v, ensure_ascii=False, separators=(",", ":")) for s, v in sorted(tenders.items()) if s in used) + "\n}", "utf8")
     (OUT / "index.json").write_text(json.dumps(index), "utf8")
 
 
